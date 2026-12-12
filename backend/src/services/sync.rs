@@ -992,9 +992,10 @@ async fn execute_simplefin_sync(
     Ok((total_fetched, total_inserted, total_updated, set.errors.clone()))
 }
 
-/// Finds the account for a provider account id on this connection (or a disconnected,
-/// kept account with the same id) and refreshes it, or creates it. Returns None for
-/// archived accounts, which are not synced.
+/// Finds the account for a provider account id on this connection, on a disconnected kept
+/// account, or on another of the user's connections to the same provider (the same bank
+/// connected again instead of reconnected), refreshes it and moves it to this connection, or
+/// creates it. Returns None for archived accounts, which are not synced.
 async fn upsert_provider_account(
     state: &AppState,
     connection_id: Uuid,
@@ -1006,10 +1007,14 @@ async fn upsert_provider_account(
 ) -> Result<Option<Uuid>, (Option<String>, AppError)> {
     let existing: Option<(Uuid, bool)> = sqlx::query_as(
         r#"
-        SELECT id, is_archived FROM accounts
-        WHERE user_id = $1 AND external_uid = $2
-          AND (connection_id = $3 OR connection_id IS NULL)
-        ORDER BY (connection_id IS NOT DISTINCT FROM $3) DESC
+        SELECT a.id, a.is_archived FROM accounts a
+        LEFT JOIN bank_connections c ON c.id = a.connection_id
+        WHERE a.user_id = $1 AND a.external_uid = $2
+          AND (
+            a.connection_id IS NULL
+            OR c.provider = (SELECT provider FROM bank_connections WHERE id = $3)
+          )
+        ORDER BY (a.connection_id IS NOT DISTINCT FROM $3) DESC, a.created_at ASC
         LIMIT 1
         "#,
     )
